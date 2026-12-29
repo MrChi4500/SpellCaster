@@ -4706,15 +4706,19 @@ const sound=(()=>{
   const BPM=84,S16=60/BPM/4, hz=m=>440*2**((m-69)/12);
   const chords=[[50,57,62,65],[46,53,58,62],[53,57,60,65],[48,55,60,64]]; // Dm  Bb  F  C
   const sunChords=[[53,57,60,67],[52,55,60,67],[50,57,60,65],[46,53,57,62]]; // F  C/E  Dm  Bb
-  const sunTune=[[0,72,8],[8,77,8],[16,79,12],[28,76,4],[32,77,8],[40,81,8],[48,77,6],[54,74,10]];
-  const stack=[41,53,60,65,69,72,79];
-  let mood='storm',choir=null,sunN=null;
+  const sunTune=[[0,72,8],[8,77,8],[16,79,12],[28,76,4],[32,77,8],[40,81,8],[48,77,8],[56,79,8],[64,81,18]];
+  /* the great chorus after the sun lands: [step, length, voices from bass to soprano] */
+  const chorus=[[0,16,[41,48,53,60,65,69]],[16,16,[40,48,52,60,64,67,72]],[32,16,[38,45,50,57,62,65,69]],[48,8,[34,46,53,58,62,65,70]],[56,8,[36,48,55,60,64,67,72]],[64,18,[41,48,53,60,65,69,72,77,84]]];
+  /* the climb while it grows: F, Gm, Am, Bb, then C, which aches to come home to F */
+  const climb=[[0,[41,48,53]],[.2,[43,50,55,58]],[.4,[45,52,57,60,64]],[.6,[46,53,58,62,65,70]],[.78,[36,48,55,60,64,67,72,76]],[.96,[36,48,55,60,64,67,72,76,79,84]]];
+  let mood='storm',choir=null,sunN=null,hall=null,stage=null,singers=[],bank={};
   const tune=[[0,74,6],[6,77,2],[8,81,8],[16,79,4],[20,77,4],[24,76,8],[32,77,6],[38,81,2],[40,84,8],[48,86,12]];
   function start(){
     if(ready){ ac.resume(); return; }
     ac=new (window.AudioContext||window.webkitAudioContext)(); ac.resume();
     const comp=ac.createDynamicsCompressor(); comp.threshold.value=-14; comp.ratio.value=5; comp.attack.value=.004;
-    out=G(.85); out.connect(comp).connect(ac.destination);
+    out=G(.85); const lid=ac.createWaveShaper(),cv=new Float32Array(4097); for(let i=0;i<4097;i++){ const x=(i/2048-1)*3,a=Math.abs(x); cv[i]=Math.sign(x)*(a<.8?a:.8+.18*Math.tanh((a-.8)/.18)); }
+    lid.curve=cv; const pre=ac.createGain(); pre.gain.value=1/3; out.connect(comp).connect(pre).connect(lid).connect(ac.destination);
     const len=ac.sampleRate*3; noise=ac.createBuffer(1,len,ac.sampleRate); brown=ac.createBuffer(1,len,ac.sampleRate);
     const n=noise.getChannelData(0),b=brown.getChannelData(0); let l=0;
     for(let i=0;i<len;i++){ n[i]=Math.random()*2-1; l=(l+.02*n[i])/1.02; b[i]=l*3.5; }
@@ -4725,7 +4729,8 @@ const sound=(()=>{
     music=G(0); filt.connect(music); music.connect(out); music.connect(verb);
     music.gain.linearRampToValueAtTime(.55,ac.currentTime+3);
     fx=G(1); fx.connect(out);
-    choir=G(1); for(const [f,q,g] of [[620,4,1],[1080,6,.7],[2700,9,.28]]){ const b=ac.createBiquadFilter(); b.type='bandpass'; b.frequency.value=f; b.Q.value=q; const w=G(g*2.2); choir.connect(b).connect(w); w.connect(out); w.connect(verb); } next=ac.currentTime+.15; step=0; ready=true;
+    choir=G(1); for(const [f,q,g] of [[620,4,1],[1080,6,.7],[2700,9,.28]]){ const b=ac.createBiquadFilter(); b.type='bandpass'; b.frequency.value=f; b.Q.value=q; const w=G(g*2.2); choir.connect(b).connect(w); w.connect(out); w.connect(verb); }
+    buildChoir(); next=ac.currentTime+.15; step=0; ready=true;
   }
   const G=v=>{ const g=ac.createGain(); g.gain.value=v; return g; };
   function env(g,t,a,peak,d){ g.gain.setValueAtTime(0.0001,t); g.gain.linearRampToValueAtTime(peak,t+a); g.gain.exponentialRampToValueAtTime(.0001,t+a+d); }
@@ -4738,20 +4743,64 @@ const sound=(()=>{
     env(g,t,a,peak,d); s.connect(b).connect(g).connect(dest); s.start(t,Math.random()*2); s.stop(t+a+d+.05); }
   function at(p){ const n=ac.createPanner(); n.panningModel='HRTF'; n.distanceModel='inverse'; n.refDistance=6; n.rolloffFactor=.45;
     n.positionX.value=p.x;n.positionY.value=p.y;n.positionZ.value=p.z; n.connect(fx); n.connect(verb); return n; }
+  /* A choir recorded in code: for each pitch, a dozen singers with their own tuning,
+     vibrato and place on stage, shaped by the resonances of a sung "ah". Rendered once
+     in the background, so playing a note later costs the headset almost nothing. */
+  const AH={bass:[[600,95,1],[1040,110,.5],[2250,170,.36],[2450,190,.35],[2750,200,.12]],
+    tenor:[[650,120,1],[1080,140,.5],[2650,190,.42],[2900,200,.38],[3250,220,.1]],
+    alto:[[800,130,1],[1150,150,.6],[2800,220,.16],[3500,260,.05]],
+    soprano:[[820,140,1],[1180,160,.5],[2900,240,.1],[3900,300,.12]]};
+  async function buildChoir(){
+    const SR=ac.sampleRate,LEN=5.5;
+    { const n=SR*4.2|0,b=ac.createBuffer(2,n,SR);                    // a large stone hall, darker as it fades
+      for(let c=0;c<2;c++){ const d=b.getChannelData(c); let l=0; for(let i=0;i<n;i++){ const f=i/n,k=.5*(1-f)*(1-f)+.05; l+=k*(Math.random()*2-1-l); d[i]=l*Math.pow(1-f,2.6)*Math.min(1,i/(SR*.03)); } }
+      const v=ac.createConvolver(); v.buffer=b; hall=G(1); stage=G(.8); stage.connect(out); const dry=G(.75),wet=G(1.1); hall.connect(dry).connect(stage); hall.connect(v).connect(wet).connect(stage); }
+    for(const m of [60,52,68,44,76,56,64,72,48,40,80,84,36,32]) try{
+      const o=new OfflineAudioContext(2,SR*LEN,SR),part=AH[m<50?'bass':m<60?'tenor':m<71?'alto':'soprano'],nb=o.createBuffer(1,SR*LEN,SR),nd=nb.getChannelData(0);
+      for(let i=0;i<nd.length;i++) nd[i]=Math.random()*2-1;
+      for(let g=0;g<4;g++){ const mix=o.createGain(),pan=o.createStereoPanner(); pan.pan.value=[-.8,-.28,.28,.8][g]; pan.connect(o.destination);
+        const size=1+rnd(-.05,.05);
+        for(const [f,bw,a] of part){ const b=o.createBiquadFilter(),w=o.createGain(); b.type='bandpass'; b.frequency.value=f*size; b.Q.value=f/bw; w.gain.value=a; mix.connect(b).connect(w).connect(pan); }
+        const body=o.createBiquadFilter(),bg=o.createGain(); body.type='lowpass'; body.frequency.value=Math.max(420,hz(m)*1.6); bg.gain.value=.28; mix.connect(body).connect(bg).connect(pan);
+        const br=o.createBufferSource(),bv=o.createGain(); br.buffer=nb; bv.gain.value=.035; br.connect(bv).connect(mix); br.start(0,g*.7);
+        for(let k=0;k<3;k++){ const x=o.createOscillator(),v=o.createOscillator(),vd=o.createGain(),drift=o.createOscillator(),dd=o.createGain(),w=o.createGain(),t0=rnd(.09);
+          x.type='sawtooth'; x.frequency.setValueAtTime(hz(m)*.985,0); x.frequency.setTargetAtTime(hz(m),t0,.07); x.detune.value=rnd(-13,13);
+          v.frequency.value=rnd(4.5,6.1); vd.gain.setValueAtTime(3,0); vd.gain.linearRampToValueAtTime(rnd(13,24),1); v.connect(vd).connect(x.detune);
+          drift.frequency.value=rnd(.2,.7); dd.gain.value=6; drift.connect(dd).connect(x.detune);
+          w.gain.setValueAtTime(0,0); w.gain.setTargetAtTime(rnd(.7,1),t0,.05); x.connect(w).connect(mix); [x,v,drift].forEach(q=>q.start(t0*.5)); } }
+      const buf=await o.startRendering(); let e=0; const a=SR*1.5|0,z=SR*5.2|0,fade=SR|0;
+      for(let c=0;c<2;c++){ const d=buf.getChannelData(c); // blend the end of the held note into its start, so it loops without a seam
+        for(let i=0;i<fade;i++){ const f=i/fade*Math.PI/2; d[z-fade+i]=d[z-fade+i]*Math.cos(f)+d[a-fade+i]*Math.sin(f); }
+        for(let i=a;i<z;i++) e+=d[i]*d[i]; }
+      const k=.2/Math.sqrt(e/(2*(z-a))); for(let c=0;c<2;c++){ const d=buf.getChannelData(c); for(let i=0;i<d.length;i++) d[i]*=k; }
+      bank[m]=buf; }catch(err){ console.warn('choir',err); }
+  }
+  /* one section of the choir on one note; hold=0 keeps singing until let go */
+  function chant(m,t,a,v,hold,rel){ const g=G(0); let near=null; for(const k in bank) if(near===null||Math.abs(k-m)<Math.abs(near-m)) near=+k;
+    let x; if(near!==null&&Math.abs(near-m)<=4){ x=ac.createBufferSource(); x.buffer=bank[near]; x.loop=true; x.loopStart=1.5; x.loopEnd=5.2; x.playbackRate.value=2**((m-near)/12); x.connect(g).connect(hall); }
+    else { x=ac.createOscillator(); x.type='sawtooth'; x.frequency.value=hz(m); x.connect(g).connect(choir); v*=.5; }
+    g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(v,t+a); x.start(t);
+    if(hold){ g.gain.setValueAtTime(v,t+Math.max(a,hold)); g.gain.setTargetAtTime(0,t+Math.max(a,hold),rel/3); x.stop(t+Math.max(a,hold)+rel*2); }
+    singers=singers.filter(x=>x.end>t); const me={end:hold?t+Math.max(a,hold)+rel*2:1e9,off(at,tc){ me.end=at; g.gain.cancelScheduledValues(at); g.gain.setTargetAtTime(0,at,tc); x.stop(at+tc*7); }}; singers.push(me); return me; }
+  const hushChoir=tc=>{ const t=ac.currentTime; singers.forEach(x=>{ if(x.end>t) x.off(t,tc); }); singers=[]; };
+  function timp(t,v,m=29){ const f=hz(m+12); tone('sine',f*1.5,t,.004,v,1.1,fx,f); tone('sine',f*2.98,t,.003,v*.22,.35,fx); hiss(noise,'lowpass',700,.5,t,.002,v*.4,.09,fx); }
   function sing(f,t,a,peak,d,dest){ for(const x of [-9,0,8]) tone('sawtooth',f,t,a,peak,d,dest,0,x+rnd(-3,3)); }
   function drum(t,v){ tone('sine',105,t,.004,v,.55,music,38); hiss(noise,'lowpass',900,.5,t,.002,v*.35,.12,music); }
   function play16(t){
-    const bar=Math.floor(step/16),b=step%16,sunny=mood==='sun',ch=(sunny?sunChords:chords)[bar%4],e=energy,tr=triumph>0;
-    if(b===0){ const L=S16*16;
+    const bar=Math.floor(step/16),b=step%16,sunny=mood==='sun',e=energy,tr=triumph>0; let ch=(sunny?sunChords:chords)[bar%4];
+    if(sunN){ const n=climb[Math.max(0,sunN.stage)][1][0],m=n>40?n-12:n; if(b%4===0) timp(t,.12+.4*e,m); if(e>.55&&b%4===2) timp(t,.1+.2*e,m); if(e>.8&&b%2) timp(t,.1+.12*e,m); step++; return; }
+    if(sunny&&tr&&step>=56&&step<64) ch=[48,55,60,64];
+    if(sunny&&tr) for(const [n,l,vs] of chorus) if(n===step){ vs.forEach((m,i)=>{ chant(m,t,n?.09:.05,(m<45?.30:.25)*(n===64?1.15:1),S16*l*.93,n===64?2.2:.5); }); for(const m of vs.slice(1,5)) for(const d of [-8,8]) tone('sawtooth',hz(m),t,.1,.05,S16*l*1.1,filt,0,d); }
+    if(b===0&&!(sunny&&tr)){ const L=S16*16;
       for(const [i,m] of ch.entries()) for(const d of [-7,7]) tone('sawtooth',hz(m),t,L*.35,tr?.075:.035+.02*e,L*.95,filt,0,d+i);
       tone('sine',hz(ch[0]-12),t,.05,tr?.4:.2,L*.9,music);
     }
     if(b%4===0) tone('sine',hz(ch[0]-12),t,.01,.12+.25*e,.3,music,hz(ch[0]-24));
     if((e>.25||tr)&&(b%2===0||e>.65||tr)){ const m=ch[[0,2,3,1,2,3,2,1][(step>>(e>.65||tr?0:1))%8]]+12;
       tone('triangle',hz(m),t,.004,.05+.09*Math.max(e,tr?.6:0),.26,music); }
-    if(sunny){ if(tr){ if(b===0) drum(t,.55); if(b===8) drum(t,.3); } }
+    if(sunny){ if(tr&&step<66){ if(b===0) timp(t,.95); if(b===6||b===8) timp(t,.5); if(step>=56) timp(t,.2+.07*(step-56)); } }
     else if(tr||e>.55){ if([0,6,10].includes(b)) drum(t,tr?.75:.4*e); if(tr&&bar%2&&b>11) drum(t,.35+.1*(b-11)); }
-    if(tr){ const s=step%64; if(sunny){ for(const [n,m,l] of sunTune) if(n===s){ sing(hz(m),t,.12,.075,S16*l*1.25,choir); tone('sine',hz(m+12),t,.004,.07,1.6,music); } if(b===0) for(const m of ch) sing(hz(m),t,.3,.045,S16*17,choir); }
+    if(tr){ const s=step%64; if(sunny){ for(const [n,m,l] of sunTune) if(n===step){ chant(m,t,.07,.36,S16*l*.96,n===64?2.2:.35); chant(m+(m>79?0:12)-(m>79?12:0),t,.1,.17,S16*l*.96,n===64?2.2:.35); tone('sine',hz(m+12),t,.004,.07,1.6,music); } }
       else for(const [n,m,l] of tune) if(n===s) for(const d of [-6,0,6]) tone('sawtooth',hz(m),t,.05,.05,S16*l*1.2,filt,0,d);
       if(--triumph===0) music.gain.setTargetAtTime(.55,t,1.2); }
     step++;
@@ -4760,21 +4809,19 @@ const sound=(()=>{
     start, get on(){return ready;},
     stop(){ if(ready) ac.suspend(); },
     /* the sun: a choir that gathers voice by voice as it grows */
-    sunCharge(){ if(!ready||sunN) return; mood='sun'; const t=ac.currentTime,g=G(1),r=ac.createBufferSource(),rf=ac.createBiquadFilter(),rg=G(0); g.connect(choir);
+    sunCharge(){ if(!ready||sunN) return; mood='sun'; hushChoir(.3); stage?.gain.setTargetAtTime(.8,ac.currentTime,.05); const t=ac.currentTime,r=ac.createBufferSource(),rf=ac.createBiquadFilter(),rg=G(0);
       r.buffer=brown; r.loop=true; rf.type='lowpass'; rf.frequency.value=160; r.connect(rf).connect(rg).connect(fx); r.start();
-      const vib=ac.createOscillator(),vg=G(7); vib.frequency.value=4.6; vib.connect(vg); vib.start();
-      const v=stack.map((m,i)=>{ const w=G(0); w.connect(g); return {w,o:[-7,6].map(d=>{ const o=ac.createOscillator(); o.type='sawtooth'; o.frequency.value=hz(m); o.detune.value=d+rnd(-3,3); vg.connect(o.detune); o.connect(w); o.start(); return o; })}; });
-      sunN={g,r,rg,vib,v}; },
-    sunEnd(tc){ if(!sunN) return; const n=sunN,t=ac.currentTime; sunN=null; n.g.gain.setTargetAtTime(0,t,tc); n.rg.gain.setTargetAtTime(0,t,tc); [n.r,n.vib,...n.v.flatMap(x=>x.o)].forEach(o=>o.stop(t+tc*7)); },
-    sunCancel(){ if(ready) this.sunEnd(.25); },
+      triumph=0; music.gain.cancelScheduledValues(t); music.gain.setTargetAtTime(.1,t,.25); sunN={r,rg,stage:-1,v:[]}; },
+    sunEnd(tc){ if(!sunN) return; const n=sunN,t=ac.currentTime; sunN=null; n.rg.gain.setTargetAtTime(0,t,tc); n.r.stop(t+tc*7); n.v.forEach(x=>x.off(t,tc)); },
+    sunCancel(){ if(ready&&sunN){ this.sunEnd(.3); music.gain.setTargetAtTime(.55,ac.currentTime,.8); } },
     sunLaunch(p,dur){ if(!ready) return; const t=ac.currentTime,d=at(p); music.gain.cancelScheduledValues(t); music.gain.setTargetAtTime(.12,t,.3); triumph=0;
       hiss(brown,'lowpass',260,.7,t,.25,1.5,dur,d,900); hiss(noise,'bandpass',240,.8,t,.18,.35,.9,d,1100); tone('sine',62,t,.05,.6,1.2,fx,40); },
-    sunHush(){ if(!ready) return; const t=ac.currentTime; this.sunEnd(.09); music.gain.cancelScheduledValues(t); music.gain.setTargetAtTime(0,t,.12); hiss(noise,'highpass',900,.6,t,.42,.16,.06,fx,6000); },
-    sunBloom(p,pow){ if(!ready) return; const t=ac.currentTime,d=at(p);
+    sunHush(){ if(!ready) return; const t=ac.currentTime; this.sunEnd(.09); stage?.gain.cancelScheduledValues(t); stage?.gain.setTargetAtTime(.02,t+.08,.13); music.gain.cancelScheduledValues(t); music.gain.setTargetAtTime(0,t,.12); hiss(noise,'highpass',900,.6,t,.42,.16,.06,fx,6000); },
+    sunBloom(p,pow){ if(!ready) return; const t=ac.currentTime,d=at(p); stage?.gain.cancelScheduledValues(t); stage?.gain.setTargetAtTime(.8,t,.02);
       tone('sine',66,t,.012,1.5*pow,2.6,fx,27); hiss(brown,'lowpass',500,.5,t,.03,1.5*pow,4,d,80); hiss(noise,'lowpass',2600,.4,t,.05,.45*pow,1.6,d,220);
-      for(const m of [41,53,60,65,69,72,77]) sing(hz(m),t,.06,.06*pow,3.4,choir); for(const [i,m] of [77,84,81,89,96].entries()) tone('sine',hz(m),t+.05+i*.11,.004,.1,2.6,fx);
-      music.gain.cancelScheduledValues(t); music.gain.setTargetAtTime(.75,t,.05); step=0; next=t+.02; triumph=64; },
-    sunPass(){ if(!ready) return; const t=ac.currentTime; hiss(noise,'bandpass',380,.7,t,.3,.4,1.1,fx,2400); for(const [i,m] of [89,93,96,101].entries()) tone('sine',hz(m),t+.1+i*.13,.01,.04,1.8,fx); },
+      timp(t,1.1); for(const [i,m] of [77,84,81,89,96].entries()) tone('sine',hz(m),t+.05+i*.11,.004,.1,2.6,fx);
+      music.gain.cancelScheduledValues(t); music.gain.setTargetAtTime(.75,t,.05); step=0; next=t+.02; triumph=84; },
+    sunPass(){ if(!ready) return; const t=ac.currentTime; for(const m of [77,81,84]) chant(m,t,.7,.15,1.3,2.4); hiss(noise,'bandpass',380,.7,t,.3,.4,1.1,fx,2400); for(const [i,m] of [89,93,96,101].entries()) tone('sine',hz(m),t+.1+i*.13,.01,.04,1.8,fx); },
     frame(head,fwd,charge){
       if(!ready||ac.state!=='running') return; const t=ac.currentTime,l=ac.listener;
       if(l.positionX){ l.positionX.value=head.x;l.positionY.value=head.y;l.positionZ.value=head.z;l.forwardX.value=fwd.x;l.forwardY.value=fwd.y;l.forwardZ.value=fwd.z; }
@@ -4783,12 +4830,13 @@ const sound=(()=>{
       filt.frequency.setTargetAtTime(triumph>0?3200:600+2200*energy,t,.12);
       if(next<t-.3) next=t+.05;               // never rush to catch up after a pause
       while(next<t+.18){ play16(next); next+=S16; }
-      if(sunN){ const c=charge||1; sunN.rg.gain.setTargetAtTime(.15+.5*c,t,.2); sunN.v.forEach((x,i)=>x.w.gain.setTargetAtTime(.05*smooth(i*.13,i*.13+.22,c),t,.15)); }
+      if(sunN){ const c=charge||1; sunN.rg.gain.setTargetAtTime(.15+.5*c,t,.2); let k=0; climb.forEach(([at],i)=>{ if(charge>=at) k=i; });
+        if(k>sunN.stage){ sunN.stage=k; sunN.v.forEach(x=>x.off(t+.05,.13)); sunN.v=climb[k][1].map((m,i)=>chant(m,t,k?.12:.5,(m<45?.30:.24)*(.55+.13*k),0)); timp(t,.45+.12*k,climb[k][1][0]>40?climb[k][1][0]-12:climb[k][1][0]); } }
       if(chargeN){ const c=charge; chargeN.o1.frequency.setTargetAtTime(70+150*c*c,t,.05); chargeN.o2.frequency.setTargetAtTime(105.5+226*c*c,t,.05);
         chargeN.b.frequency.setTargetAtTime(400+3600*c*c,t,.05); chargeN.g.gain.setTargetAtTime(.04+.16*c,t,.05); chargeN.l.frequency.setTargetAtTime(6+16*c,t,.05);
         if(t-lastCrackle>.16-.11*c&&Math.random()<.4){ lastCrackle=t; hiss(noise,'highpass',rnd(2500,6000),.7,t,.001,.05+.13*c,rnd(.02,.07),fx); } }
     },
-    charge(){ if(!ready||chargeN) return; mood='storm'; const o1=ac.createOscillator(),o2=ac.createOscillator(),n=ac.createBufferSource(),b=ac.createBiquadFilter(),g=G(0),am=G(.7),l=ac.createOscillator(),lg=G(.3),og=G(.4);
+    charge(){ if(!ready||chargeN) return; mood='storm'; hushChoir(.35); const o1=ac.createOscillator(),o2=ac.createOscillator(),n=ac.createBufferSource(),b=ac.createBiquadFilter(),g=G(0),am=G(.7),l=ac.createOscillator(),lg=G(.3),og=G(.4);
       o1.type=o2.type='sawtooth'; o1.frequency.value=70;o2.frequency.value=105; n.buffer=noise;n.loop=true; b.type='lowpass'; b.Q.value=5; b.frequency.value=400;
       l.frequency.value=6; l.connect(lg).connect(am.gain); o1.connect(og);o2.connect(og);og.connect(b);n.connect(G(.25)).connect(b); b.connect(am).connect(g).connect(fx); g.connect(verb);
       [o1,o2,n,l].forEach(x=>x.start()); chargeN={o1,o2,n,l,b,g}; },
